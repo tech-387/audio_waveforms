@@ -4,12 +4,13 @@ import 'package:audio_waveforms/audio_waveforms.dart';
 import 'package:audio_waveforms_example/chat_bubble.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 void main() => runApp(const MyApp());
 
 class MyApp extends StatelessWidget {
-  const MyApp({Key? key}) : super(key: key);
+  const MyApp({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -22,7 +23,7 @@ class MyApp extends StatelessWidget {
 }
 
 class Home extends StatefulWidget {
-  const Home({Key? key}) : super(key: key);
+  const Home({super.key});
 
   @override
   State<Home> createState() => _HomeState();
@@ -30,9 +31,14 @@ class Home extends StatefulWidget {
 
 class _HomeState extends State<Home> {
   late final RecorderController recorderController;
+  final List<String> assetPaths = const [
+    'assets/audios/audio1.mp3',
+    'assets/audios/audio2.mp3',
+    'assets/audios/audio3.mp3',
+    'assets/audios/audio4.mp3',
+  ];
 
-  String? path;
-  String? musicFile;
+  final paths = <String>[];
   bool isRecording = false;
   bool isRecordingCompleted = false;
   bool isLoading = true;
@@ -41,29 +47,28 @@ class _HomeState extends State<Home> {
   @override
   void initState() {
     super.initState();
-    _getDir();
-    _initialiseControllers();
+    _init();
   }
 
-  void _getDir() async {
+  Future<void> _init() async {
+    recorderController = RecorderController();
     appDirectory = await getApplicationDocumentsDirectory();
-    path = "${appDirectory.path}/recording.m4a";
+    for (final path in assetPaths) {
+      final fileName = path.split('/').last;
+      final file = File('${appDirectory.path}/$fileName');
+      final byteData = await rootBundle.load(path);
+      final bytes = byteData.buffer.asUint8List();
+      await file.writeAsBytes((bytes));
+      paths.add(file.path);
+    }
     isLoading = false;
     setState(() {});
   }
 
-  void _initialiseControllers() {
-    recorderController = RecorderController()
-      ..androidEncoder = AndroidEncoder.aac
-      ..androidOutputFormat = AndroidOutputFormat.mpeg4
-      ..iosEncoder = IosEncoder.kAudioFormatMPEG4AAC
-      ..sampleRate = 44100;
-  }
-
   void _pickFile() async {
-    FilePickerResult? result = await FilePicker.platform.pickFiles();
-    if (result != null) {
-      musicFile = result.files.single.path;
+    final path = (await FilePicker.pickFile())?.path;
+    if (path != null) {
+      paths.add(path);
       setState(() {});
     } else {
       debugPrint("File not picked");
@@ -88,48 +93,30 @@ class _HomeState extends State<Home> {
         title: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Image.asset(
-              'assets/images/logo.png',
-              scale: 1.5,
-            ),
+            Image.asset('assets/images/logo.png', scale: 1.5),
             const SizedBox(width: 10),
-            const Text('Simform'),
+            const Text('Simform', style: TextStyle(color: Colors.white)),
           ],
         ),
       ),
       body: isLoading
-          ? const Center(
-              child: CircularProgressIndicator(),
-            )
+          ? const Center(child: CircularProgressIndicator())
           : SafeArea(
               child: Column(
                 children: [
                   const SizedBox(height: 20),
                   Expanded(
                     child: ListView.builder(
-                      itemCount: 4,
+                      itemCount: paths.length,
                       itemBuilder: (_, index) {
                         return WaveBubble(
-                          index: index + 1,
+                          path: paths[index],
                           isSender: index.isOdd,
                           width: MediaQuery.of(context).size.width / 2,
-                          appDirectory: appDirectory,
                         );
                       },
                     ),
                   ),
-                  if (isRecordingCompleted)
-                    WaveBubble(
-                      path: path,
-                      isSender: true,
-                      appDirectory: appDirectory,
-                    ),
-                  if (musicFile != null)
-                    WaveBubble(
-                      path: musicFile,
-                      isSender: true,
-                      appDirectory: appDirectory,
-                    ),
                   SafeArea(
                     child: Row(
                       children: [
@@ -139,8 +126,9 @@ class _HomeState extends State<Home> {
                               ? AudioWaveforms(
                                   enableGesture: true,
                                   size: Size(
-                                      MediaQuery.of(context).size.width / 2,
-                                      50),
+                                    MediaQuery.of(context).size.width / 2,
+                                    50,
+                                  ),
                                   recorderController: recorderController,
                                   waveStyle: const WaveStyle(
                                     waveColor: Colors.white,
@@ -153,7 +141,8 @@ class _HomeState extends State<Home> {
                                   ),
                                   padding: const EdgeInsets.only(left: 18),
                                   margin: const EdgeInsets.symmetric(
-                                      horizontal: 15),
+                                    horizontal: 15,
+                                  ),
                                 )
                               : Container(
                                   width:
@@ -165,15 +154,18 @@ class _HomeState extends State<Home> {
                                   ),
                                   padding: const EdgeInsets.only(left: 18),
                                   margin: const EdgeInsets.symmetric(
-                                      horizontal: 15),
+                                    horizontal: 15,
+                                  ),
                                   child: TextField(
                                     readOnly: true,
                                     decoration: InputDecoration(
                                       hintText: "Type Something...",
                                       hintStyle: const TextStyle(
-                                          color: Colors.white54),
-                                      contentPadding:
-                                          const EdgeInsets.only(top: 16),
+                                        color: Colors.white54,
+                                      ),
+                                      contentPadding: const EdgeInsets.only(
+                                        top: 16,
+                                      ),
                                       border: InputBorder.none,
                                       suffixIcon: IconButton(
                                         onPressed: _pickFile,
@@ -212,22 +204,40 @@ class _HomeState extends State<Home> {
       if (isRecording) {
         recorderController.reset();
 
-        path = await recorderController.stop(false);
+        final path = await recorderController.stop(false);
 
         if (path != null) {
+          paths.add(path);
           isRecordingCompleted = true;
           debugPrint(path);
-          debugPrint("Recorded file size: ${File(path!).lengthSync()}");
+          debugPrint("Recorded file size: ${File(path).lengthSync()}");
         }
       } else {
-        await recorderController.record(path: path); // Path is optional
+        final path = "${appDirectory.path}/recording.m4a";
+        await recorderController.record(
+          path: path, // Path is optional
+          recorderSettings: const RecorderSettings(
+            // voiceCommunication can fail to initialise at 44100 Hz on some
+            // devices, 16000 Hz is the most widely supported rate.
+            sampleRate: 16000,
+            androidEncoderSettings: AndroidEncoderSettings(
+              // voiceCommunication + echo canceller + noise suppressor routes
+              // capture through the device voice pipeline to cut echo/noise.
+              audioSource: AndroidAudioSource.voiceCommunication,
+              useEchoCanceler: true,
+              useNoiseSuppressor: true,
+            ),
+          ),
+        );
       }
     } catch (e) {
       debugPrint(e.toString());
     } finally {
-      setState(() {
-        isRecording = !isRecording;
-      });
+      if (recorderController.hasPermission) {
+        setState(() {
+          isRecording = !isRecording;
+        });
+      }
     }
   }
 

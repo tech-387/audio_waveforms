@@ -5,9 +5,7 @@ import android.content.Context
 import android.media.MediaRecorder
 import android.os.Build
 import android.util.Log
-import androidx.annotation.NonNull
 import androidx.annotation.RequiresApi
-
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -15,11 +13,11 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
 import io.flutter.plugin.common.MethodChannel.Result
-import io.flutter.plugin.common.PluginRegistry.Registrar
 import java.io.File
 import java.io.IOException
 import java.text.SimpleDateFormat
-import java.util.*
+import java.util.Date
+import java.util.Locale
 
 
 /** AudioWaveformsPlugin */
@@ -28,17 +26,14 @@ class AudioWaveformsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     private var recorder: MediaRecorder? = null
     private var activity: Activity? = null
     private lateinit var audioRecorder: AudioRecorder
-    private var path: String? = null
-    private var encoder: Int = 0
-    private var outputFormat: Int = 0
-    private var sampleRate: Int = 44100
-    private var bitRate: Int? = null
+    private var recorderSettings = RecorderSettings(path = null)
     private lateinit var applicationContext: Context
     private var audioPlayers = mutableMapOf<String, AudioPlayer?>()
     private var extractors = mutableMapOf<String, WaveformExtractor?>()
     private var pluginBinding: ActivityPluginBinding? = null
+    private var record: AudioRecorder = AudioRecorder()
 
-    override fun onAttachedToEngine(@NonNull flutterPluginBinding: FlutterPlugin.FlutterPluginBinding) {
+    override fun onAttachedToEngine(flutterPluginBinding: FlutterPlugin.FlutterPluginBinding) {
         channel = MethodChannel(flutterPluginBinding.binaryMessenger, Constants.methodChannelName)
         channel.setMethodCallHandler(this)
         audioRecorder = AudioRecorder()
@@ -46,29 +41,34 @@ class AudioWaveformsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     }
 
     @RequiresApi(Build.VERSION_CODES.N)
-    override fun onMethodCall(@NonNull call: MethodCall, @NonNull result: Result) {
+    override fun onMethodCall(call: MethodCall, result: Result) {
         when (call.method) {
             Constants.initRecorder -> {
-                path = call.argument(Constants.path) as String?
-                encoder = (call.argument(Constants.encoder) as Int?) ?: 0
-                outputFormat = (call.argument(Constants.outputFormat) as Int?) ?: 0
-                sampleRate = (call.argument(Constants.sampleRate) as Int?) ?: 44100
-                bitRate = (call.argument(Constants.bitRate) as Int?)
-                checkPathAndInitialiseRecorder(result, encoder, outputFormat, sampleRate, bitRate)
+                val arguments = call.arguments
+                if (arguments is Map<*, *>) {
+                    recorderSettings = RecorderSettings.fromJson(arguments)
+                    checkPathAndInitialiseRecorder(result, recorderSettings)
+                } else {
+                    result.error(
+                        Constants.LOG_TAG, "Failed to initialise Recorder", "Invalid Arguments"
+                    )
+                }
             }
-            Constants.startRecording -> {
-                val useLegacyNormalization =
-                    (call.argument(Constants.useLegacyNormalization) as Boolean?) ?: false
-                audioRecorder.startRecorder(result, recorder, useLegacyNormalization)
-            }
+
+            Constants.startRecording -> record.start(result)
+
             Constants.stopRecording -> {
-                audioRecorder.stopRecording(result, recorder, path!!)
+                record.stop(result)
                 recorder = null
             }
-            Constants.pauseRecording -> audioRecorder.pauseRecording(result, recorder)
-            Constants.resumeRecording -> audioRecorder.resumeRecording(result, recorder)
-            Constants.getDecibel -> audioRecorder.getDecibel(result, recorder)
-            Constants.checkPermission -> audioRecorder.checkPermission(result, activity, result :: success)
+
+            Constants.pauseRecording -> record.pause(result)
+
+            Constants.resumeRecording -> record.resume(result)
+            Constants.checkPermission -> audioRecorder.checkPermission(
+                result, activity, result::success
+            )
+
             Constants.preparePlayer -> {
                 val audioPath = call.argument(Constants.path) as String?
                 val volume = call.argument(Constants.volume) as Double?
@@ -77,48 +77,59 @@ class AudioWaveformsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 if (key != null) {
                     initPlayer(key)
                     audioPlayers[key]?.preparePlayer(
-                            result,
-                            audioPath,
-                            volume?.toFloat(),
-                            frequency?.toLong(),
+                        result,
+                        audioPath,
+                        volume?.toFloat(),
+                        frequency?.toLong(),
                     )
                 } else {
                     result.error(Constants.LOG_TAG, "Player key can't be null", "")
                 }
 
             }
+
             Constants.startPlayer -> {
-                val finishMode = call.argument(Constants.finishMode) as Int?
                 val key = call.argument(Constants.playerKey) as String?
                 if (key != null) {
-                    audioPlayers[key]?.start(
-                        result,
-                        finishMode ?: 2
-                    )
+                    audioPlayers[key]?.start(result)
                 } else {
                     result.error(Constants.LOG_TAG, "Player key can't be null", "")
                 }
             }
+
             Constants.stopPlayer -> {
                 val key = call.argument(Constants.playerKey) as String?
                 if (key != null) {
-                    audioPlayers[key]?.stop(result)
+                    try {
+                        audioPlayers[key]?.stop()
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error(Constants.LOG_TAG, "Failed to stop player", e.message)
+                    }
                 } else {
                     result.error(Constants.LOG_TAG, "Player key can't be null", "")
                 }
             }
+
             Constants.pausePlayer -> {
                 val key = call.argument(Constants.playerKey) as String?
                 if (key != null) {
-                    audioPlayers[key]?.pause(result)
+                    try {
+                        audioPlayers[key]?.pause()
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error(Constants.LOG_TAG, "Failed to pause player", e.message)
+                    }
                 } else {
                     result.error(Constants.LOG_TAG, "Player key can't be null", "")
                 }
             }
+
             Constants.releasePlayer -> {
                 val key = call.argument(Constants.playerKey) as String?
                 audioPlayers[key]?.release(result)
             }
+
             Constants.seekTo -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     val progress = call.argument(Constants.progress) as Int?
@@ -135,6 +146,7 @@ class AudioWaveformsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     )
                 }
             }
+
             Constants.setVolume -> {
                 val volume = call.argument(Constants.volume) as Double?
                 val key = call.argument(Constants.playerKey) as String?
@@ -144,6 +156,7 @@ class AudioWaveformsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     result.error(Constants.LOG_TAG, "Player key can't be null", "")
                 }
             }
+
             Constants.setRate -> {
                 val rate = call.argument(Constants.rate) as Double?
                 val key = call.argument(Constants.playerKey) as String?
@@ -153,6 +166,7 @@ class AudioWaveformsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     result.error(Constants.LOG_TAG, "Player key can't be null", "")
                 }
             }
+
             Constants.getDuration -> {
                 val type =
                     if ((call.argument(Constants.durationType) as Int?) == 0) DurationType.Current else DurationType.Max
@@ -163,6 +177,7 @@ class AudioWaveformsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     result.error(Constants.LOG_TAG, "Player key can't be null", "")
                 }
             }
+
             Constants.extractWaveformData -> {
                 val key = call.argument(Constants.playerKey) as String?
                 val path = call.argument(Constants.path) as String?
@@ -175,67 +190,60 @@ class AudioWaveformsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                         noOfSamples = noOfSample ?: 100,
                     )
                 } else {
-                    result.error(Constants.LOG_TAG, "Player key can't be null", "")
+                    result.error(Constants.LOG_TAG, "Waveform key can't be null", "")
                 }
             }
+
+            Constants.STOP_EXTRACTION -> {
+                val key = call.argument(Constants.playerKey) as String?
+                key?.let {
+                    extractors[it]?.stop()
+                    result.success(true)
+                } ?: result.error(Constants.LOG_TAG, "Waveform key can't be null", "")
+            }
+
             Constants.stopAllPlayers -> {
-                for ((key, _) in audioPlayers) {
-                    audioPlayers[key]?.stop(result)
-                    audioPlayers[key] = null
-                }
-                result.success(true)
+                stopAllPlayer(result)
             }
+
+            Constants.finishMode -> {
+                val releaseType = call.argument<Int?>(Constants.finishType)
+                val key = call.argument<String?>(Constants.playerKey)
+                key?.let {
+                    audioPlayers[it]?.setFinishMode(result, releaseType)
+                }
+            }
+
+            Constants.pauseAllPlayers -> {
+                pauseAllPlayer(result)
+            }
+
             else -> result.notImplemented()
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.M)
     private fun checkPathAndInitialiseRecorder(
-        result: Result,
-        encoder: Int,
-        outputFormat: Int,
-        sampleRate: Int,
-        bitRate: Int?
+        result: Result, recorderSettings: RecorderSettings
     ) {
-        try {
-            recorder = MediaRecorder()
-        } catch (e: Exception) {
-            Log.e(Constants.LOG_TAG, "Failed to initialise Recorder")
-        }
-        if (path == null) {
+        if (recorderSettings.path == null) {
             val outputDir = activity?.cacheDir
             val outputFile: File?
             val dateTimeInstance = SimpleDateFormat(Constants.fileNameFormat, Locale.US)
             val currentDate = dateTimeInstance.format(Date())
             try {
                 outputFile = File.createTempFile(currentDate, ".m4a", outputDir)
-                path = outputFile.path
-                audioRecorder.initRecorder(
-                    path!!,
-                    result,
-                    recorder,
-                    encoder,
-                    outputFormat,
-                    sampleRate,
-                    bitRate
-                )
+                recorderSettings.path = outputFile.path
             } catch (e: IOException) {
-                Log.e(Constants.LOG_TAG, "Failed to create file")
+                result.error(Constants.LOG_TAG, "Failed to create file", e.message)
+                return
             }
-        } else {
-            audioRecorder.initRecorder(
-                path!!,
-                result,
-                recorder,
-                encoder,
-                outputFormat,
-                sampleRate,
-                bitRate
-            )
         }
+        record.initRecorder(recorderSettings, channel, result)
     }
 
     private fun initPlayer(playerKey: String) {
-        if (audioPlayers[playerKey] == null) {
+        if (!audioPlayers.containsKey(playerKey)) {
             val newPlayer = AudioPlayer(
                 context = applicationContext,
                 channel = channel,
@@ -253,9 +261,10 @@ class AudioWaveformsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         result: Result,
     ) {
         if (path == null) {
-            result.error(Constants.LOG_TAG, "Path cant be null", "")
+            result.error(Constants.LOG_TAG, "Path can't be null", "")
             return
         }
+        extractors[playerKey]?.stop()
         extractors[playerKey] = WaveformExtractor(
             context = applicationContext,
             methodChannel = channel,
@@ -266,17 +275,17 @@ class AudioWaveformsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             extractorCallBack = object : ExtractorCallBack {
                 override fun onProgress(value: Float) {
                     if (value == 1.0F) {
-                        result.success(extractors[playerKey]?.sampleData)
+                        // Route through the extractor's guarded, main-thread reply so success and
+                        // any error path can never both reply to the same Result.
+                        extractors[playerKey]?.submitWaveformData()
                     }
                 }
 
-            }
-        )
+            })
         extractors[playerKey]?.startDecode()
-        extractors[playerKey]?.stop()
     }
 
-    override fun onDetachedFromEngine(@NonNull binding: FlutterPlugin.FlutterPluginBinding) {
+    override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
     }
 
@@ -303,6 +312,29 @@ class AudioWaveformsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         activity = null
         if (pluginBinding != null) {
             pluginBinding!!.removeRequestPermissionsResultListener(this.audioRecorder)
+        }
+    }
+
+    private fun stopAllPlayer(result: Result) {
+        try {
+            for ((key, _) in audioPlayers) {
+                audioPlayers[key]?.stop()
+                audioPlayers[key] = null
+            }
+            result.success(true)
+        } catch (e: Exception) {
+            result.error(Constants.LOG_TAG, "Failed to stop players", e.message)
+        }
+    }
+
+    private fun pauseAllPlayer(result: Result) {
+        try {
+            // Pausing a player which isn't playing (e.g. finished) would
+            // report 0 as current duration and reset its waveform.
+            audioPlayers.values.filter { it?.isPlayRequested == true }.forEach { it?.pause() }
+            result.success(true)
+        } catch (e: Exception) {
+            result.error(Constants.LOG_TAG, "Failed to pause players", e.message)
         }
     }
 }

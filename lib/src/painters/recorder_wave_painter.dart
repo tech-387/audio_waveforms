@@ -1,7 +1,6 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 
 import '/src/base/label.dart';
-import '../base/utils.dart';
 
 ///This will paint the waveform
 ///
@@ -15,42 +14,6 @@ import '../base/utils.dart';
 ///
 ///-totalBackDistance.dx + dragOffset.dx
 class RecorderWavePainter extends CustomPainter {
-  final List<double> waveData;
-  final Color waveColor;
-  final bool showMiddleLine;
-  final double spacing;
-  final double initialPosition;
-  final bool showTop;
-  final bool showBottom;
-  final double bottomPadding;
-  final StrokeCap waveCap;
-  final Color middleLineColor;
-  final double middleLineThickness;
-  final Offset totalBackDistance;
-  final Offset dragOffset;
-  final double waveThickness;
-  final VoidCallback pushBack;
-  final bool callPushback;
-  final bool extendWaveform;
-  final bool showDurationLabel;
-  final bool showHourInDuration;
-  final double updateFrequecy;
-  final Paint _wavePaint;
-  final Paint _linePaint;
-  final Paint _durationLinePaint;
-  final TextStyle durationStyle;
-  final Color durationLinesColor;
-  final double durationTextPadding;
-  final double durationLinesHeight;
-  final double labelSpacing;
-  final Shader? gradient;
-  final bool shouldClearLabels;
-  final VoidCallback revertClearLabelCall;
-  final Function(int) setCurrentPositionDuration;
-  final bool shouldCalculateScrolledPosition;
-  final double scaleFactor;
-  final Duration currentlyRecordedDuration;
-
   RecorderWavePainter({
     required this.waveData,
     required this.waveColor,
@@ -63,13 +26,12 @@ class RecorderWavePainter extends CustomPainter {
     required this.waveCap,
     required this.middleLineColor,
     required this.middleLineThickness,
-    required this.totalBackDistance,
+    required this.totalCurrentBackDistance,
     required this.dragOffset,
     required this.waveThickness,
     required this.pushBack,
     required this.callPushback,
     required this.extendWaveform,
-    required this.updateFrequecy,
     required this.showHourInDuration,
     required this.showDurationLabel,
     required this.durationStyle,
@@ -84,75 +46,167 @@ class RecorderWavePainter extends CustomPainter {
     required this.shouldCalculateScrolledPosition,
     required this.scaleFactor,
     required this.currentlyRecordedDuration,
-  })  : _wavePaint = Paint()
-          ..color = waveColor
-          ..strokeWidth = waveThickness
-          ..strokeCap = waveCap,
-        _linePaint = Paint()
-          ..color = middleLineColor
-          ..strokeWidth = middleLineThickness,
-        _durationLinePaint = Paint()
-          ..strokeWidth = 3
-          ..color = durationLinesColor;
-  var _labelPadding = 0.0;
+    required this.labels,
+    required this.isRtl,
+    required this.maxDuration,
+    this.borderRadius,
+  }) : _wavePaint = Paint()
+         ..color = waveColor
+         ..strokeWidth = waveThickness
+         ..strokeCap = waveCap,
+       _linePaint = Paint()
+         ..color = middleLineColor
+         ..strokeWidth = middleLineThickness,
+       _durationLinePaint = Paint()
+         ..strokeWidth = 3
+         ..color = durationLinesColor;
 
-  final List<Label> _labels = [];
+  final List<double> waveData;
+  final Color waveColor;
+  final bool showMiddleLine;
+  final double spacing;
+  final double initialPosition;
+  final bool showTop;
+  final bool showBottom;
+  final double bottomPadding;
+  final StrokeCap waveCap;
+  final Color middleLineColor;
+  final double middleLineThickness;
+
+  /// This gives total current distance the waves have been pushed back
+  final Offset totalCurrentBackDistance;
+  final Offset dragOffset;
+  final double waveThickness;
+  final VoidCallback pushBack;
+  final bool callPushback;
+  final bool extendWaveform;
+  final bool showDurationLabel;
+  final bool showHourInDuration;
+  final Paint _wavePaint;
+  final Paint _linePaint;
+  final Paint _durationLinePaint;
+  final TextStyle durationStyle;
+  final Color durationLinesColor;
+  final double durationTextPadding;
+  final double durationLinesHeight;
+  final double labelSpacing;
+  final Shader? gradient;
+  final bool shouldClearLabels;
+  final VoidCallback revertClearLabelCall;
+  final ValueSetter<int> setCurrentPositionDuration;
+  final bool shouldCalculateScrolledPosition;
+  final double scaleFactor;
+  final Duration currentlyRecordedDuration;
+  final List<Label> labels;
+  final bool isRtl;
+  final BorderRadius? borderRadius;
+
+  /// When non-null (LTR only), the waveform is bounded to this duration and
+  /// fills `currentlyRecordedDuration / maxDuration` of the width instead of
+  /// scrolling. See [WaveStyle.maxDuration].
+  final Duration? maxDuration;
+
+  /// Whether bounded (max-duration) mode is active. A non-positive
+  /// [maxDuration] is ignored and falls back to the default scrolling behavior.
+  bool get _isBounded => maxDuration != null && maxDuration!.inMicroseconds > 0;
+
   static const int durationBuffer = 5;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (shouldClearLabels) {
-      _labels.clear();
       pushBack();
       revertClearLabelCall();
     }
-    for (var i = 0; i < waveData.length; i++) {
-      ///wave gradient
-      if (gradient != null) _waveGradient();
 
-      if (((spacing * i) + dragOffset.dx + spacing >
-              size.width / (extendWaveform ? 1 : 2) + totalBackDistance.dx) &&
-          callPushback) {
+    // Wave gradient
+    if (gradient != null) _waveGradient();
+
+    // Clips only the waves, so labels and the middle line stay visible.
+    final radius = borderRadius;
+    if (radius != null) {
+      canvas
+        ..save()
+        ..clipRRect(radius.toRRect(Offset.zero & size));
+    }
+
+    if (isRtl) {
+      // For RTL: call pushBack when refresh is triggered (e.g., after scrolling)
+      if (callPushback) {
         pushBack();
       }
 
-      ///draws waves
-      _drawWave(canvas, size, i);
+      for (var i = 0; i < waveData.length; i++) {
+        _drawRtlWave(canvas, i, size);
+      }
+    } else {
+      for (var i = 0; i < waveData.length; i++) {
+        // When [maxDuration] is set the waveform is bounded to the width and
+        // never scrolls, so pushBack is skipped.
+        if (!_isBounded &&
+            ((spacing * i) + dragOffset.dx + spacing >
+                size.width / (extendWaveform ? 1 : 2) +
+                    totalCurrentBackDistance.dx) &&
+            callPushback) {
+          pushBack();
+        }
 
-      ///duration labels
-      if (showDurationLabel) {
-        _addLabel(canvas, i, size);
-        _drawTextInRange(canvas, i, size);
+        // draws waves
+        _drawLtrWave(canvas, size, i);
       }
     }
 
-    ///middle line
+    if (radius != null) canvas.restore();
+
+    // duration labels
+    if (showDurationLabel) {
+      _drawTextInRange(canvas, size);
+    }
+
+    // middle line
     if (showMiddleLine) _drawMiddleLine(canvas, size);
 
-    ///calculates scrolled position with respect to duration
-    if (shouldCalculateScrolledPosition) _setScrolledDuration(size);
+    // calculates scrolled position with respect to duration
+    if (shouldCalculateScrolledPosition) {
+      if (isRtl) {
+        _setScrolledDurationRtl(size);
+      } else {
+        _setScrolledDuration(size);
+      }
+    }
   }
 
   @override
   bool shouldRepaint(RecorderWavePainter oldDelegate) => true;
 
-  void _drawTextInRange(Canvas canvas, int i, Size size) {
-    if (_labels.isNotEmpty && i < _labels.length) {
-      final label = _labels[i];
+  void _drawTextInRange(Canvas canvas, Size size) {
+    for (var i = 0; i < labels.length; i++) {
+      final label = labels[i];
       final content = label.content;
-      final offset = label.offset;
+      Offset offset;
+      if (isRtl) {
+        // For RTL: labels follow wave positions (from right edge)
+        final currentWaveformWidth = spacing * waveData.length;
+        final labelWaveformWidth = label.offset.dx;
+        final distanceFromRight = currentWaveformWidth - labelWaveformWidth;
+        final labelX = size.width - distanceFromRight + dragOffset.dx;
+        offset = Offset(labelX, label.offset.dy);
+      } else {
+        offset = label.offset - totalCurrentBackDistance + dragOffset;
+      }
       final halfWidth = size.width * 0.5;
-      final textSpan = TextSpan(
-        text: content,
-        style: durationStyle,
-      );
 
-      // Text painting is performance intensive process so we will only render
-      // labels whose position is greater then -halfWidth and triple of
-      // halfWidth because it will be in visible viewport and it has extra
-      // buffer so that bigger labels can be visible when they are extremely at
-      // right or left.
       if (offset.dx > -halfWidth && offset.dx < halfWidth * 3) {
+        canvas.drawLine(
+          Offset(offset.dx + durationTextPadding, size.height),
+          Offset(
+            offset.dx + durationTextPadding,
+            size.height + durationLinesHeight,
+          ),
+          _durationLinePaint,
+        );
+
+        final textSpan = TextSpan(text: content, style: durationStyle);
         final textPainter = TextPainter(
           text: textSpan,
           textDirection: TextDirection.ltr,
@@ -161,33 +215,6 @@ class RecorderWavePainter extends CustomPainter {
         textPainter.paint(canvas, offset);
       }
     }
-  }
-
-  void _addLabel(Canvas canvas, int i, Size size) {
-    final labelDuration = Duration(seconds: i);
-    final durationLineDx = _labelPadding + dragOffset.dx - totalBackDistance.dx;
-    final height = size.height;
-    final currentDuration =
-        Duration(seconds: currentlyRecordedDuration.inSeconds + durationBuffer);
-    if (labelDuration < currentDuration) {
-      canvas.drawLine(
-        Offset(durationLineDx, height),
-        Offset(durationLineDx, height + durationLinesHeight),
-        _durationLinePaint,
-      );
-      _labels.add(
-        Label(
-          content: showHourInDuration
-              ? labelDuration.toHHMMSS()
-              : labelDuration.inSeconds.toMMSS(),
-          offset: Offset(
-            durationLineDx - durationTextPadding,
-            height + labelSpacing,
-          ),
-        ),
-      );
-    }
-    _labelPadding += spacing * updateFrequecy;
   }
 
   void _drawMiddleLine(Canvas canvas, Size size) {
@@ -199,20 +226,80 @@ class RecorderWavePainter extends CustomPainter {
     );
   }
 
-  void _drawWave(Canvas canvas, Size size, int i) {
-    final halfWidth = size.width * 0.5;
+  /// Draw wave for LTR direction
+  void _drawLtrWave(Canvas canvas, Size size, int i) {
     final height = size.height;
-    final dx =
-        -totalBackDistance.dx + dragOffset.dx + (spacing * i) - initialPosition;
+    final double dx;
+    if (_isBounded) {
+      // Bounded mode: bars sit at a constant gap derived from [maxDuration].
+      // No scroll.
+      dx = _boundedDx(size, i);
+    } else {
+      dx =
+          -totalCurrentBackDistance.dx +
+          dragOffset.dx +
+          (spacing * i) -
+          initialPosition;
+    }
     final scaledWaveHeight = waveData[i] * scaleFactor;
     final upperDy = height - (showTop ? scaledWaveHeight : 0) - bottomPadding;
     final lowerDy =
         height + (showBottom ? scaledWaveHeight : 0) - bottomPadding;
 
-    // To remove unnecessary rendering, we will only draw waves whose position
-    // is less then double of half width which is max width and half width from
-    // 0 is negative direction have some buffer on left side.
-    if (dx > -halfWidth && dx < halfWidth * 2) {
+    // We will check here for starting position [dx]
+    // to be grater than 0 and
+    // the dx cannot be greater than canvas width
+    // This condition will ensure that only visible
+    // portions of waves are being drawn to user
+    // and [dx > 0] will ensure only fully visible waves are drawn,
+    // if any wave is half visible this will cut out that wave too.
+    //
+    // In bounded ([maxDuration]) mode the first wave at dx == 0 and a wave at
+    // dx == size.width are kept; waves past the width are not drawn.
+    final isVisible = _isBounded
+        ? (dx >= 0 && dx <= size.width)
+        : (dx > 0 && dx < size.width);
+    if (isVisible) {
+      canvas.drawLine(Offset(dx, upperDy), Offset(dx, lowerDy), _wavePaint);
+    }
+  }
+
+  /// Horizontal position of wave [i] when [maxDuration] is set.
+  ///
+  /// Every bar covers the same slice of time (the average time between
+  /// samples), so the gap between bars is constant:
+  /// `size.width * timePerBar / maxDuration`. The waveform therefore grows
+  /// left-to-right, reaches the full width at [maxDuration], and bars past the
+  /// width are simply not drawn instead of compressing the earlier ones.
+  /// [spacing] is not used in this mode.
+  double _boundedDx(Size size, int i) {
+    final maxMicros = maxDuration!.inMicroseconds;
+    final elapsedMicros = currentlyRecordedDuration.inMicroseconds;
+    if (maxMicros <= 0 || waveData.isEmpty || elapsedMicros <= 0) return 0;
+    final gap = size.width * (elapsedMicros / waveData.length) / maxMicros;
+    return gap * i;
+  }
+
+  /// Draw wave for RTL direction
+  void _drawRtlWave(Canvas canvas, int i, Size size) {
+    final height = size.height;
+    // For RTL: newest wave at right edge, older waves move left
+    // Wave position: right edge minus offset based on wave index from the end
+    final dx = size.width - (spacing * (waveData.length - i)) + dragOffset.dx;
+
+    final scaledWaveHeight = waveData[i] * scaleFactor;
+    final upperDy = height - (showTop ? scaledWaveHeight : 0) - bottomPadding;
+    final lowerDy =
+        height + (showBottom ? scaledWaveHeight : 0) - bottomPadding;
+
+    // We will check here for starting position [dx]
+    // to be less than size.width and
+    // the dx cannot be less than 0
+    // This condition will ensure that only visible
+    // portions of waves are being drawn to user
+    // and [dx < size.width] will ensure only fully visible waves are drawn,
+    // if any wave is half visible this will cut out that wave too.
+    if (dx < size.width && dx > 0) {
       canvas.drawLine(Offset(dx, upperDy), Offset(dx, lowerDy), _wavePaint);
     }
   }
@@ -223,10 +310,18 @@ class RecorderWavePainter extends CustomPainter {
 
   void _setScrolledDuration(Size size) {
     setCurrentPositionDuration(
-        (((-totalBackDistance.dx + dragOffset.dx - (size.width / 2)) /
-                    (spacing * updateFrequecy)) *
-                1000)
-            .abs()
-            .toInt());
+      (((-totalCurrentBackDistance.dx + dragOffset.dx - (size.width / 2)) /
+                  spacing) *
+              1000)
+          .abs()
+          .toInt(),
+    );
+  }
+
+  /// Set scrolled duration for RTL mode
+  void _setScrolledDurationRtl(Size size) {
+    setCurrentPositionDuration(
+      (((-dragOffset.dx + (size.width / 2)) / spacing) * 1000).abs().toInt(),
+    );
   }
 }

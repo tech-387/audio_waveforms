@@ -5,32 +5,24 @@ class AudioWaveformsInterface {
 
   static AudioWaveformsInterface instance = AudioWaveformsInterface._();
 
-  static const MethodChannel _methodChannel =
-      MethodChannel(Constants.methodChannelName);
+  static const MethodChannel _methodChannel = MethodChannel(
+    Constants.methodChannelName,
+  );
 
   ///platform call to start recording
   Future<bool> record({
-    required int audioFormat,
-    required int sampleRate,
-    int? bitRate,
+    required RecorderSettings recorderSetting,
     String? path,
-    bool useLegacyNormalization = false,
     bool overrideAudioSession = true,
   }) async {
     final isRecording = await _methodChannel.invokeMethod(
       Constants.startRecording,
-      Platform.isIOS
-          ? {
-              Constants.path: path,
-              Constants.encoder: audioFormat,
-              Constants.sampleRate: sampleRate,
-              Constants.bitRate: bitRate,
-              Constants.useLegacyNormalization: useLegacyNormalization,
-              Constants.overrideAudioSession: overrideAudioSession,
-            }
-          : {
-              Constants.useLegacyNormalization: useLegacyNormalization,
-            },
+      (isIosOrMacOS)
+          ? recorderSetting.iosToJson(
+              path: path,
+              overrideAudioSession: overrideAudioSession,
+            )
+          : null,
     );
     return isRecording ?? false;
   }
@@ -39,43 +31,37 @@ class AudioWaveformsInterface {
   /// This method is only required for Android platform.
   Future<bool> initRecorder({
     String? path,
-    required int encoder,
-    required int outputFormat,
-    required int sampleRate,
-    int? bitRate,
+    required RecorderSettings recorderSettings,
   }) async {
     final initialized = await _methodChannel.invokeMethod(
       Constants.initRecorder,
-      {
-        Constants.path: path,
-        Constants.outputFormat: outputFormat,
-        Constants.encoder: encoder,
-        Constants.sampleRate: sampleRate,
-        Constants.bitRate: bitRate,
-      },
+      recorderSettings.androidToJson(path: path),
     );
     return initialized ?? false;
   }
 
   ///platform call to pause recording
   Future<bool?> pause() async {
-    final isRecording =
-        await _methodChannel.invokeMethod(Constants.pauseRecording);
+    final isRecording = await _methodChannel.invokeMethod(
+      Constants.pauseRecording,
+    );
     return isRecording;
   }
 
   ///platform call to stop recording
-  Future<List<String?>?> stop() async {
-    final audioInfo =
-        await _methodChannel.invokeMethod(Constants.stopRecording);
-    return List.from(audioInfo ?? []);
+  Future<Map<String, dynamic>> stop() async {
+    Map<Object?, Object?> audioInfo = await _methodChannel.invokeMethod(
+      Constants.stopRecording,
+    );
+    return audioInfo.cast<String, dynamic>();
   }
 
   ///platform call to resume recording.
   ///This method is only required for Android platform
   Future<bool> resume() async {
-    final isRecording =
-        await _methodChannel.invokeMethod(Constants.resumeRecording);
+    final isRecording = await _methodChannel.invokeMethod(
+      Constants.resumeRecording,
+    );
     return isRecording ?? false;
   }
 
@@ -87,8 +73,9 @@ class AudioWaveformsInterface {
 
   ///platform call to check microphone permission
   Future<bool> checkPermission() async {
-    var hasPermission =
-        await _methodChannel.invokeMethod(Constants.checkPermission);
+    var hasPermission = await _methodChannel.invokeMethod(
+      Constants.checkPermission,
+    );
     return hasPermission ?? false;
   }
 
@@ -98,21 +85,22 @@ class AudioWaveformsInterface {
     required String key,
     required int frequency,
     double? volume,
+    bool overrideAudioSession = false,
   }) async {
     var result = await _methodChannel.invokeMethod(Constants.preparePlayer, {
       Constants.path: path,
       Constants.volume: volume,
       Constants.playerKey: key,
       Constants.updateFrequency: frequency,
+      Constants.overrideAudioSession: overrideAudioSession,
     });
     return result ?? false;
   }
 
   ///platform call to start player
-  Future<bool> startPlayer(String key, FinishMode finishMode) async {
+  Future<bool> startPlayer(String key) async {
     var result = await _methodChannel.invokeMethod(Constants.startPlayer, {
       Constants.playerKey: key,
-      Constants.finishMode: finishMode.index,
     });
     return result ?? false;
   }
@@ -170,9 +158,19 @@ class AudioWaveformsInterface {
 
   ///platform call to seek audio at provided position
   Future<bool> seekTo(String key, int progress) async {
-    var result = await _methodChannel.invokeMethod(Constants.seekTo,
-        {Constants.progress: progress, Constants.playerKey: key});
+    var result = await _methodChannel.invokeMethod(Constants.seekTo, {
+      Constants.progress: progress,
+      Constants.playerKey: key,
+    });
     return result ?? false;
+  }
+
+  /// Sets the release mode.
+  Future<void> setReleaseMode(String key, FinishMode finishMode) async {
+    return await _methodChannel.invokeMethod(Constants.finishMode, {
+      Constants.finishType: finishMode.index,
+      Constants.playerKey: key,
+    });
   }
 
   Future<List<double>> extractWaveformData({
@@ -180,13 +178,20 @@ class AudioWaveformsInterface {
     required String path,
     required int noOfSamples,
   }) async {
-    final result =
-        await _methodChannel.invokeMethod(Constants.extractWaveformData, {
-      Constants.playerKey: key,
-      Constants.path: path,
-      Constants.noOfSamples: noOfSamples,
-    });
+    final result = await _methodChannel
+        .invokeMethod(Constants.extractWaveformData, {
+          Constants.playerKey: key,
+          Constants.path: path,
+          Constants.noOfSamples: noOfSamples,
+        });
     return List<double>.from(result ?? []);
+  }
+
+  /// Stops current executing waveform extraction, if any.
+  Future<void> stopWaveformExtraction(String key) async {
+    return await _methodChannel.invokeMethod(Constants.stopExtraction, {
+      Constants.playerKey: key,
+    });
   }
 
   Future<bool> stopAllPlayers() async {
@@ -194,48 +199,78 @@ class AudioWaveformsInterface {
     return result ?? false;
   }
 
+  Future<bool> pauseAllPlayers() async {
+    var result = await _methodChannel.invokeMethod(Constants.pauseAllPlayers);
+    return result ?? false;
+  }
+
   Future<void> setMethodCallHandler() async {
     _methodChannel.setMethodCallHandler((call) async {
+      final instance = PlatformStreams.instance;
       switch (call.method) {
         case Constants.onCurrentDuration:
-          var duration = call.arguments[Constants.current];
-          var key = call.arguments[Constants.playerKey];
+          final duration = call.arguments[Constants.current];
+          final key = call.arguments[Constants.playerKey];
           if (duration.runtimeType == int) {
-            var identifier = PlayerIdentifier<int>(key, duration);
-            PlatformStreams.instance.addCurrentDurationEvent(identifier);
+            final identifier = PlayerIdentifier<int>(key, duration);
+            instance.addCurrentDurationEvent(identifier);
           }
           break;
         case Constants.onDidFinishPlayingAudio:
-          var key = call.arguments[Constants.playerKey];
-          var playerState = (call.arguments[Constants.finishtype] is int) &&
-                  call.arguments[Constants.finishtype] == 0
-              ? PlayerState.playing
-              : call.arguments[Constants.finishtype] == 1
-                  ? PlayerState.paused
-                  : PlayerState.stopped;
-          var stateIdentifier = PlayerIdentifier<PlayerState>(key, playerState);
-          var completionIdentifier = PlayerIdentifier<void>(key, null);
-          PlatformStreams.instance.addCompletionEvent(completionIdentifier);
-          PlatformStreams.instance.addPlayerStateEvent(stateIdentifier);
-          if (PlatformStreams.instance.playerControllerFactory[key] != null) {
-            PlatformStreams.instance.playerControllerFactory[key]
-                ?._playerState = playerState;
-          }
+          final key = call.arguments[Constants.playerKey];
+          final playerState = getPlayerState(
+            call.arguments[Constants.finishType],
+          );
+          final stateIdentifier = PlayerIdentifier<PlayerState>(
+            key,
+            playerState,
+          );
+          final completionIdentifier = PlayerIdentifier<void>(key, null);
+          instance
+            ..addCompletionEvent(completionIdentifier)
+            ..addPlayerStateEvent(stateIdentifier)
+            ..playerControllerFactory[key]?._playerState = playerState;
           break;
         case Constants.onCurrentExtractedWaveformData:
           var key = call.arguments[Constants.playerKey];
           var progress = call.arguments[Constants.progress];
-          var waveformData =
-              List<double>.from(call.arguments[Constants.waveformData]);
-          PlatformStreams.instance.addExtractedWaveformDataEvent(
+          var waveformData = List<double>.from(
+            call.arguments[Constants.waveformData],
+          );
+          instance.addExtractedWaveformDataEvent(
             PlayerIdentifier<List<double>>(key, waveformData),
           );
-          PlatformStreams.instance.addExtractionProgress(
+          instance.addExtractionProgress(
             PlayerIdentifier<double>(key, progress),
           );
           break;
+        case Constants.onAudioChunk:
+          final normalisedRms = call.arguments[Constants.normalisedRms];
+          final bytes = call.arguments[Constants.bytes];
+          final recordedDuration = call.arguments[Constants.recordedDuration];
+          if (normalisedRms is double) {
+            instance.addAmplitudeEvent(normalisedRms);
+          }
+          if (bytes is Uint8List) {
+            instance.addRecordedBytes(bytes);
+          }
+          if (recordedDuration is int) {
+            instance.addRecordedDurationEvent(recordedDuration);
+          }
+          break;
       }
     });
+  }
+
+  PlayerState getPlayerState(int finishModel) {
+    switch (finishModel) {
+      case 0:
+        return PlayerState.playing;
+      case 1:
+        return PlayerState.paused;
+      default:
+        return PlayerState.stopped;
+    }
   }
 
   void removeMethodCallHandler() {

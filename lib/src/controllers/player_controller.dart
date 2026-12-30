@@ -1,19 +1,24 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:audio_waveforms/audio_waveforms.dart';
-import 'package:audio_waveforms/src/base/constants.dart';
-import 'package:audio_waveforms/src/base/platform_streams.dart';
-import 'package:audio_waveforms/src/base/player_identifier.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../../audio_waveforms.dart';
+import '../base/constants.dart';
+import '../base/platform_streams.dart';
+import '../base/player_identifier.dart';
+
 part '../base/audio_waveforms_interface.dart';
+part 'waveform_extraction_controller.dart';
 
 class PlayerController extends ChangeNotifier {
-  final List<double> _waveformData = [];
-
-  List<double> get waveformData => _waveformData;
+  PlayerController() {
+    if (!PlatformStreams.instance.isInitialised) {
+      PlatformStreams.instance.init();
+    }
+    PlatformStreams.instance.playerControllerFactory.addAll({playerKey: this});
+  }
 
   PlayerState _playerState = PlayerState.stopped;
 
@@ -31,10 +36,16 @@ class PlayerController extends ChangeNotifier {
   /// Provides [max] duration of currently provided audio file.
   int get maxDuration => _maxDuration;
 
-  final UniqueKey _playerKey = UniqueKey();
-
   /// An unique key string associated with [this] player only
-  String get playerKey => _playerKey.toString();
+  final playerKey = shortHash(UniqueKey());
+
+  /// An [WaveformExtractionController] instance which is bound
+  /// with [PlayerController]
+  /// using [playerKey] and [WaveformExtractionController._extractorKey]
+  ///
+  /// It can be used to extract waveform data, stop extraction
+  /// or listen to waveform data changed and progress.
+  late final waveformExtraction = WaveformExtractionController._(playerKey);
 
   final bool _shouldClearLabels = false;
 
@@ -53,6 +64,23 @@ class PlayerController extends ChangeNotifier {
   /// * [UpdateFrequency]
   UpdateFrequency updateFrequency = UpdateFrequency.low;
 
+  /// IOS only.
+  ///
+  /// Overrides AVAudioSession settings with
+  /// ```
+  /// AVAudioSession.Category: .playback
+  /// AVAudioSession.CategoryOptions: [.default]
+  /// ```
+  /// You may use your implementation to set your preferred configurations.
+  /// Changes to this property will only take effect after you call
+  /// [preparePlayer].
+  ///
+  /// Setting this property to true will set the AudioSession in native
+  /// otherwise nothing happens.
+  ///
+  /// Defaults to false.
+  bool overrideAudioSession = false;
+
   /// A stream to get current state of the player. This stream
   /// will emit event whenever there is change in the playerState.
   Stream<PlayerState> get onPlayerStateChanged =>
@@ -63,30 +91,20 @@ class PlayerController extends ChangeNotifier {
   Stream<int> get onCurrentDurationChanged =>
       PlatformStreams.instance.onDurationChanged.filter(playerKey);
 
-  /// A stream to get current extracted waveform data. This stream will emit
-  /// list of doubles which are waveform data point.
-  Stream<List<double>> get onCurrentExtractedWaveformData =>
-      PlatformStreams.instance.onCurrentExtractedWaveformData.filter(playerKey);
-
-  /// A stream to get current progress of waveform extraction.
-  Stream<double> get onExtractionProgress =>
-      PlatformStreams.instance.onExtractionProgress.filter(playerKey);
-
   /// A stream to get events when audio is finished playing.
+  ///
+  /// On Android, when a network stream is lost and automatic retries are
+  /// exhausted, this also emits and the player moves to [PlayerState.stopped],
+  /// the same as a normal finish. Playback errors are not surfaced separately
+  /// yet, so avoid treating this event alone as proof the track played fully.
   Stream<void> get onCompletion =>
       PlatformStreams.instance.onCompletion.filter(playerKey);
 
-  PlayerController() {
-    if (!PlatformStreams.instance.isInitialised) {
-      PlatformStreams.instance.init();
-    }
-    PlatformStreams.instance.playerControllerFactory.addAll({playerKey: this});
-  }
-
   void _setPlayerState(PlayerState state) {
     _playerState = state;
-    PlatformStreams.instance
-        .addPlayerStateEvent(PlayerIdentifier(playerKey, state));
+    PlatformStreams.instance.addPlayerStateEvent(
+      PlayerIdentifier(playerKey, state),
+    );
   }
 
   /// Calls platform to prepare player.
@@ -111,19 +129,55 @@ class PlayerController extends ChangeNotifier {
   /// [noOfSamples] indicates no of extracted data points. This will determine
   /// number of bars in the waveform.
   ///
-  /// Defaults to 100.
+  /// Defaults to 100 if both [noOfSamples] and [noOfSamplesPerSecond] are null.
+  ///
+  /// [noOfSamplesPerSecond] can be used as an alternative to [noOfSamples] to specify
+  /// the number of samples per second of audio. The actual [noOfSamples] will
+  /// be calculated as: noOfSamplesPerSecond * durationInSeconds.
+  /// This is useful when the full duration is not known in advance.
+  ///
+  /// **Important**: Provide only ONE of [noOfSamples] OR [noOfSamplesPerSecond], not both.
+  /// - To use fixed sample count: provide only [noOfSamples]
+  /// - To use samples per second: provide only [noOfSamplesPerSecond]
+  /// - If both are null, defaults to [noOfSamples] = 100
   Future<void> preparePlayer({
     required String path,
     double? volume,
     bool shouldExtractWaveform = true,
-    int noOfSamples = 100,
+    int? noOfSamples,
+    int? noOfSamplesPerSecond,
   }) async {
-    path = Uri.parse(path).path;
-    final isPrepared = await AudioWaveformsInterface.instance.preparePlayer(
-      path: path,
-      key: playerKey,
-      frequency: updateFrequency.value,
-      volume: volume,
+    // Validate that user doesn't provide both parameters
+    assert(
+      !(noOfSamples != null && noOfSamplesPerSecond != null),
+      'Cannot provide both noOfSamples and noOfSamplesPerSecond. '
+      'Use noOfSamples for fixed count OR noOfSamplesPerSecond for dynamic calculation based on duration.',
+    );
+
+    if (path.startsWith('file://')) {
+      // Only `file://` URLs are converted to a plain file path. Every other path
+      // (remote URLs, plain paths) is passed through untouched so spaces, `%`,
+      // `#` and `?` in a plain file name are not encoded or cut off.
+      final uri = Uri.tryParse(path);
+      if (uri == null) {
+        throw ArgumentError('Invalid path format: $path');
+      }
+      path = Uri.decodeComponent(uri.path);
+    }
+    // A wrong extension (e.g. Android AAC-in-MP4 named `.mp3`, issue #113)
+    // makes AVFoundation pick the wrong parser on iOS/macOS. Redirect to a
+    // correctly-named temporary symlink while preparing when the sniffed
+    // container disagrees. The original [path] is kept for waveform extraction,
+    // which does its own correction.
+    final isPrepared = await withNormalizedAudioPath(
+      path,
+      (playerPath) => AudioWaveformsInterface.instance.preparePlayer(
+        path: playerPath,
+        key: playerKey,
+        frequency: updateFrequency.value,
+        volume: volume,
+        overrideAudioSession: overrideAudioSession,
+      ),
     );
     if (isPrepared) {
       _maxDuration = await getDuration();
@@ -131,64 +185,48 @@ class PlayerController extends ChangeNotifier {
     }
 
     if (shouldExtractWaveform) {
-      extractWaveformData(
-        path: path,
-        noOfSamples: noOfSamples,
-      ).then(
-        (value) {
-          waveformData
-            ..clear()
-            ..addAll(value);
-          notifyListeners();
-        },
-      );
+      // Determine which sampling strategy to use
+      final int actualNoOfSamples;
+      if (noOfSamplesPerSecond != null) {
+        // Use dynamic calculation based on duration
+        if (_maxDuration > 0) {
+          actualNoOfSamples = (noOfSamplesPerSecond * (_maxDuration / 1000))
+              .round();
+        } else {
+          actualNoOfSamples =
+              noOfSamplesPerSecond; // Fallback if duration unavailable
+        }
+      } else {
+        // Use fixed sample count (default to 100 if not provided)
+        actualNoOfSamples = noOfSamples ?? 100;
+      }
+
+      waveformExtraction
+          .extractWaveformData(path: path, noOfSamples: actualNoOfSamples)
+          .then((value) {
+            waveformExtraction.waveformData
+              ..clear()
+              ..addAll(value);
+            notifyListeners();
+          })
+          .catchError((Object error) {
+            debugPrint('Waveform extraction failed: $error');
+          });
     }
     notifyListeners();
-  }
-
-  /// Extracts waveform data from provided audio file path.
-  /// [noOfSamples] indicates number of extracted data points. This will
-  /// determine number of bars in the waveform.
-  ///
-  /// This function will decode whole audio file and will calculate RMS
-  /// according to provided number of samples. So it may take a while to fully
-  /// decode audio file, specifically on android.
-  ///
-  /// For example, an audio file of 58 min and about 18 MB of size took about
-  /// 4 minutes to decode on android while the same file took about 6-7 seconds
-  /// on IOS.
-  ///
-  /// Providing less number if sample doesn't make a difference because it
-  /// still have to decode whole file.
-  ///
-  /// noOfSamples defaults to 100.
-  Future<List<double>> extractWaveformData({
-    required String path,
-    int noOfSamples = 100,
-  }) async {
-    final result = await AudioWaveformsInterface.instance.extractWaveformData(
-      key: playerKey,
-      path: path,
-      noOfSamples: noOfSamples,
-    );
-    return result;
   }
 
   /// A function to start the player to play/resume the audio.
   ///
   /// When playing audio is finished, this [player] will be [stopped]
-  /// and [disposed] by default. To change this behavior use [FinishMode] enum.
+  /// and [disposed] by default. To change this behavior use [setFinishMode] method.
   ///
-  /// See also:
-  /// * [FinishMode]
-  Future<void> startPlayer({
-    FinishMode finishMode = FinishMode.stop,
-    bool forceRefresh = true,
-  }) async {
+  Future<void> startPlayer({bool forceRefresh = true}) async {
     if (_playerState == PlayerState.initialized ||
         _playerState == PlayerState.paused) {
-      final isStarted = await AudioWaveformsInterface.instance
-          .startPlayer(playerKey, finishMode);
+      final isStarted = await AudioWaveformsInterface.instance.startPlayer(
+        playerKey,
+      );
       if (isStarted) {
         _setPlayerState(PlayerState.playing);
       } else {
@@ -201,18 +239,20 @@ class PlayerController extends ChangeNotifier {
 
   /// Pauses currently playing audio.
   Future<void> pausePlayer() async {
-    final isPaused =
-        await AudioWaveformsInterface.instance.pausePlayer(playerKey);
+    final isPaused = await AudioWaveformsInterface.instance.pausePlayer(
+      playerKey,
+    );
     if (isPaused) {
       _setPlayerState(PlayerState.paused);
     }
     notifyListeners();
   }
 
-  /// A function to stop player. After calling this.
+  /// A function to stop player.
   Future<void> stopPlayer() async {
-    final isStopped =
-        await AudioWaveformsInterface.instance.stopPlayer(playerKey);
+    final isStopped = await AudioWaveformsInterface.instance.stopPlayer(
+      playerKey,
+    );
     if (isStopped) {
       _setPlayerState(PlayerState.stopped);
     }
@@ -232,8 +272,10 @@ class PlayerController extends ChangeNotifier {
   ///
   /// Default to 1.0
   Future<bool> setVolume(double volume) async {
-    final result =
-        await AudioWaveformsInterface.instance.setVolume(volume, playerKey);
+    final result = await AudioWaveformsInterface.instance.setVolume(
+      volume,
+      playerKey,
+    );
     return result;
   }
 
@@ -242,8 +284,10 @@ class PlayerController extends ChangeNotifier {
   ///
   /// Default to 1.0
   Future<bool> setRate(double rate) async {
-    final result =
-        await AudioWaveformsInterface.instance.setRate(rate, playerKey);
+    final result = await AudioWaveformsInterface.instance.setRate(
+      rate,
+      playerKey,
+    );
     return result;
   }
 
@@ -254,8 +298,10 @@ class PlayerController extends ChangeNotifier {
   ///
   /// Default to Duration.max.
   Future<int> getDuration([DurationType? durationType]) async {
-    final duration = await AudioWaveformsInterface.instance
-        .getDuration(playerKey, durationType?.index ?? 1);
+    final duration = await AudioWaveformsInterface.instance.getDuration(
+      playerKey,
+      durationType?.index ?? 1,
+    );
     return duration ?? -1;
   }
 
@@ -264,10 +310,20 @@ class PlayerController extends ChangeNotifier {
   /// Minimum Android [O] is required to use this function
   /// otherwise nothing happens.
   Future<void> seekTo(int progress) async {
-    if (progress < 0) return;
-    if (_playerState == PlayerState.playing) {
-      await AudioWaveformsInterface.instance.seekTo(playerKey, progress);
-    }
+    if (progress < 0 || _playerState.isStopped) return;
+
+    await AudioWaveformsInterface.instance.seekTo(playerKey, progress);
+  }
+
+  /// This method will be used to change behaviour of player when audio
+  /// is finished playing.
+  ///
+  /// Check[FinishMode]'s doc to understand the difference between the modes.
+  Future<void> setFinishMode({FinishMode finishMode = FinishMode.stop}) async {
+    return AudioWaveformsInterface.instance.setReleaseMode(
+      playerKey,
+      finishMode,
+    );
   }
 
   /// Release any resources taken by this controller. Disposing this
@@ -280,22 +336,53 @@ class PlayerController extends ChangeNotifier {
   void dispose() async {
     if (playerState != PlayerState.stopped) await stopPlayer();
     await release();
+    await waveformExtraction.stopWaveformExtraction();
     PlatformStreams.instance.playerControllerFactory.remove(playerKey);
-    if (PlatformStreams.instance.playerControllerFactory.length == 1) {
+    if (PlatformStreams.instance.playerControllerFactory.isEmpty) {
       PlatformStreams.instance.dispose();
     }
     _isDisposed = true;
     super.dispose();
   }
 
-  /// This method is to free all players [resources] all at once.
+  /// Frees [resources] used by all players simultaneously.
   ///
-  /// This method will close the stream and free resources taken by all
-  /// players. This method will not dispose controller.
-  void stopAllPlayers() async {
+  /// This method closes the stream and releases resources allocated by all
+  /// players. Note that it does not dispose of the controller.
+  ///
+  /// Returns `true` if all players stop successfully, otherwise returns `false`.
+  Future<bool> stopAllPlayers() async {
     PlatformStreams.instance.dispose();
-    await AudioWaveformsInterface.instance.stopAllPlayers();
-    PlatformStreams.instance.playerControllerFactory.clear();
+    var isAllPlayersStopped = await AudioWaveformsInterface.instance
+        .stopAllPlayers();
+    if (isAllPlayersStopped) {
+      PlatformStreams.instance.playerControllerFactory.forEach((
+        playKey,
+        controller,
+      ) {
+        controller._setPlayerState(PlayerState.stopped);
+      });
+    }
+    return isAllPlayersStopped;
+  }
+
+  /// Pauses all the players which are currently playing. Players that are
+  /// not playing (initialized, paused, stopped or finished) are left as is,
+  /// so their state and waveform progress are not changed.
+  Future<bool> pauseAllPlayers() async {
+    var isAllPlayersPaused = await AudioWaveformsInterface.instance
+        .pauseAllPlayers();
+    if (isAllPlayersPaused) {
+      PlatformStreams.instance.playerControllerFactory.forEach((
+        playKey,
+        controller,
+      ) {
+        if (controller.playerState.isPlaying) {
+          controller._setPlayerState(PlayerState.paused);
+        }
+      });
+    }
+    return isAllPlayersPaused;
   }
 
   /// Sets [_shouldRefresh] flag with provided boolean parameter.

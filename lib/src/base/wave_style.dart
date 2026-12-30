@@ -1,6 +1,44 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
+
+import '../../audio_waveforms.dart';
+import 'waveform_colors.dart';
 
 class WaveStyle {
+  /// A model class to provide style to the waveforms.
+  const WaveStyle({
+    this.waveColor = WaveformColors.blueGrey,
+    this.showMiddleLine = true,
+    this.spacing = 8.0,
+    this.showTop = true,
+    this.showBottom = true,
+    this.bottomPadding,
+    this.waveCap = StrokeCap.round,
+    this.middleLineColor = WaveformColors.redAccent,
+    this.middleLineThickness = 3.0,
+    this.waveThickness = 3.0,
+    this.showDurationLabel = false,
+    this.extendWaveform = false,
+    this.backgroundColor = WaveformColors.black,
+    this.showHourInDuration = false,
+    this.durationLinesHeight = 16.0,
+    this.durationStyle = const TextStyle(
+      color: WaveformColors.red,
+      fontSize: 16.0,
+    ),
+    this.extraClipperHeight,
+    this.labelSpacing = 16.0,
+    this.durationTextPadding = 20.0,
+    this.durationLinesColor = WaveformColors.blueAccent,
+    this.gradient,
+    this.scaleFactor = 20.0,
+    this.waveformRenderMode = WaveformRenderMode.ltr,
+    this.maxDuration,
+    this.borderRadius,
+  }) : assert(
+         maxDuration != null || waveThickness < spacing,
+         "waveThickness can't be greater than spacing",
+       );
+
   /// Color of the [Wave].
   final Color waveColor;
 
@@ -35,7 +73,9 @@ class WaveStyle {
   /// The background color of waveform box default is Black
   final Color backgroundColor;
 
-  /// Extend the wave to the end of size.width, default is size.width/2
+  /// Extend the wave to the end of size.width, default is size.width/2.
+  /// Can only be used with [WaveformRenderMode.ltr] mode.
+  /// For [WaveformRenderMode.rtl], this will be ignored.
   final bool extendWaveform;
 
   /// Show duration labels. Default is false
@@ -86,33 +126,54 @@ class WaveStyle {
   /// So scale them, [scaleFactor] can be used. Defaults to 20.0.
   final double scaleFactor;
 
-  /// A model class to provide style to the waveforms.
-  const WaveStyle({
-    this.waveColor = Colors.blueGrey,
-    this.showMiddleLine = true,
-    this.spacing = 8.0,
-    this.showTop = true,
-    this.showBottom = true,
-    this.bottomPadding,
-    this.waveCap = StrokeCap.round,
-    this.middleLineColor = Colors.redAccent,
-    this.middleLineThickness = 3.0,
-    this.waveThickness = 3.0,
-    this.showDurationLabel = false,
-    this.extendWaveform = false,
-    this.backgroundColor = Colors.black,
-    this.showHourInDuration = false,
-    this.durationLinesHeight = 16.0,
-    this.durationStyle = const TextStyle(
-      color: Colors.red,
-      fontSize: 16.0,
-    ),
-    this.extraClipperHeight,
-    this.labelSpacing = 16.0,
-    this.durationTextPadding = 20.0,
-    this.durationLinesColor = Colors.blueAccent,
-    this.gradient,
-    this.scaleFactor = 20.0,
-  }) : assert(waveThickness < spacing,
-            "waveThickness can't be greater than spacing");
+  /// Defines the rendering direction of the waveform. By default, it is set to
+  /// [WaveformRenderMode.ltr]. Which means the waveform will render from left
+  /// to right. Once rendered waveforms reaches the end of the available width,
+  /// it will start pushing the previous waves to left to make space for new
+  /// waves.
+  ///
+  /// If set to [WaveformRenderMode.rtl], the waveform will render from right
+  /// to left. Older waves will be pushed to the left to make space for new
+  /// waves.
+  final WaveformRenderMode waveformRenderMode;
+
+  /// Bounds the recording waveform to a fixed maximum duration.
+  ///
+  /// When provided, the waveform is no longer scrolled. Instead it fills only
+  /// the fraction of the available width equal to
+  /// `elapsedRecordingDuration / maxDuration`. e.g. with `maxDuration` of 10s,
+  /// stopping the recording at 5s draws the waveform across half of the width;
+  /// reaching `maxDuration` fills the full width. Recording past `maxDuration`
+  /// keeps the full width: the gap between bars stays constant and bars past
+  /// the width are not drawn.
+  ///
+  /// The gap between bars comes from [maxDuration] and the width, so [spacing]
+  /// is ignored in this mode (and `waveThickness < spacing` is not asserted).
+  /// Duration labels ([showDurationLabel]) are placed by time with the same
+  /// mapping, one per second up to [maxDuration].
+  ///
+  /// Can only be used with [WaveformRenderMode.ltr] (ignored for
+  /// [WaveformRenderMode.rtl], like [extendWaveform]). When set, it takes
+  /// precedence over [extendWaveform].
+  ///
+  /// A non-positive value (less than or equal to [Duration.zero]) is ignored
+  /// and falls back to the default scrolling behavior.
+  ///
+  /// Defaults to `null`, which keeps the default scrolling behavior.
+  final Duration? maxDuration;
+
+  /// Clips the waves to a rounded rectangle covering the waveform box, so
+  /// waves are cut off at the rounded corners instead of the sharp edges.
+  ///
+  /// It is resolved against the size of the waveform box on every paint, so
+  /// it stays correct when the layout or orientation changes. Only the waves
+  /// are clipped; duration labels, duration lines and the middle line are
+  /// drawn unclipped. Defaults to null, which applies no clipping.
+  ///
+  /// **Use as below**
+  ///
+  /// ```dart
+  ///      borderRadius: BorderRadius.circular(18),
+  /// ```
+  final BorderRadius? borderRadius;
 }

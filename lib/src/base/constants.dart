@@ -15,6 +15,10 @@ class Constants {
   static const String outputFormat = 'outputFormat';
   static const String sampleRate = 'sampleRate';
   static const String bitRate = 'bitRate';
+  static const String audioSource = 'audioSource';
+  static const String useNoiseSuppressor = 'useNoiseSuppressor';
+  static const String useEchoCanceler = 'useEchoCanceler';
+  static const String useAutoGainControl = 'useAutoGainControl';
   static const String readAudioFile = 'readAudioFile';
   static const String convertToBytes = 'convertToBytes';
   static const String preparePlayer = "preparePlayer";
@@ -26,6 +30,8 @@ class Constants {
   static const String progress = "progress";
   static const String setVolume = "setVolume";
   static const String volume = "volume";
+  static const String finishMode = "finishMode";
+  static const String finishType = "finishType";
   static const String setRate = "setRate";
   static const String rate = "rate";
   static const String rightVolume = "rightVolume";
@@ -37,15 +43,23 @@ class Constants {
   static const String current = "current";
   static const String onCurrentDuration = "onCurrentDuration";
   static const String stopAllPlayers = "stopAllPlayers";
+  static const String pauseAllPlayers = "pauseAllPlayers";
   static const String onDidFinishPlayingAudio = "onDidFinishPlayingAudio";
-  static const String finishtype = "finishType";
-  static const String finishMode = "finishMode";
   static const String extractWaveformData = "extractWaveformData";
   static const String noOfSamples = "noOfSamples";
   static const String waveformData = "waveformData";
   static const String onCurrentExtractedWaveformData =
       "onCurrentExtractedWaveformData";
-  static const String useLegacyNormalization = "useLegacyNormalization";
+  static const String stopExtraction = "stopExtraction";
   static const String updateFrequency = "updateFrequency";
   static const String overrideAudioSession = "overrideAudioSession";
+  static const String resultFilePath = "resultFilePath";
+  static const String resultDuration = "resultDuration";
+  static const String linearPCMBitDepth = 'linearPCMBitDepth';
+  static const String linearPCMIsBigEndian = 'linearPCMIsBigEndian';
+  static const String linearPCMIsFloat = 'linearPCMIsFloat';
+  static const String onAudioChunk = 'onAudioChunk';
+  static const String normalisedRms = 'normalisedRms';
+  static const String bytes = 'bytes';
+  static const String recordedDuration = 'recordedDuration';
 }

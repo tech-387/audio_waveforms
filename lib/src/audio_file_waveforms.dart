@@ -1,12 +1,44 @@
 import 'dart:async';
 
-import 'package:audio_waveforms/src/base/wave_clipper.dart';
-import 'package:audio_waveforms/src/painters/player_wave_painter.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 
 import '../audio_waveforms.dart';
+import 'base/wave_clipper.dart';
+import 'painters/player_wave_painter.dart';
 
 class AudioFileWaveforms extends StatefulWidget {
+  /// Generate waveforms from audio file. You play those audio file using
+  /// [PlayerController].
+  ///
+  /// When you play the audio file, waves change their color according to
+  /// how much audio has been played and how much is left.
+  ///
+  /// With seeking gesture enabled, playing audio can be seeked to
+  /// any position using gestures.
+  const AudioFileWaveforms({
+    super.key,
+    required this.size,
+    required this.playerController,
+    this.waveformData = const [],
+    this.continuousWaveform = true,
+    this.playerWaveStyle = const PlayerWaveStyle(),
+    this.padding,
+    this.margin,
+    this.decoration,
+    this.backgroundColor,
+    this.animationDuration = const Duration(milliseconds: 500),
+    this.animationCurve = Curves.easeIn,
+    this.clipBehavior = Clip.none,
+    this.waveformType = WaveformType.long,
+    this.enableSeekGesture = true,
+    this.onDragStart,
+    this.onDragEnd,
+    this.dragUpdateDetails,
+    this.onTapUp,
+    this.seekOnTapUp = true,
+    this.onTapDown,
+  });
+
   /// A size to define height and width of waveform.
   final Size size;
 
@@ -62,31 +94,29 @@ class AudioFileWaveforms extends StatefulWidget {
   /// Allow seeking with gestures when turned on.
   final bool enableSeekGesture;
 
-  /// Generate waveforms from audio file. You play those audio file using
-  /// [PlayerController].
+  /// Provides a callback when drag starts.
+  final ValueSetter<DragStartDetails>? onDragStart;
+
+  /// Provides a callback when drag ends.
+  final ValueSetter<DragEndDetails>? onDragEnd;
+
+  /// Provides a callback on drag updates.
+  final ValueSetter<DragUpdateDetails>? dragUpdateDetails;
+
+  /// Provides a callback when pointer has stopped contacting the screen.
+  /// This handler will still provide callback when [seekOnTapUp] is set to `false`.
+  final ValueSetter<TapUpDetails>? onTapUp;
+
+  /// When set to true, seek gesture will be performed when pointer is lifted
+  /// from the screen otherwise seek gesture will be performed when pointer has
+  /// stopped contacting the screen.
   ///
-  /// When you play the audio file, waves change their color according to
-  /// how much audio has been played and how much is left.
-  ///
-  /// With seeking gesture enabled, playing audio can be seeked to
-  /// any position using gestures.
-  const AudioFileWaveforms({
-    Key? key,
-    required this.size,
-    required this.playerController,
-    this.waveformData = const [],
-    this.continuousWaveform = true,
-    this.playerWaveStyle = const PlayerWaveStyle(),
-    this.padding,
-    this.margin,
-    this.decoration,
-    this.backgroundColor,
-    this.animationDuration = const Duration(milliseconds: 500),
-    this.animationCurve = Curves.easeIn,
-    this.clipBehavior = Clip.none,
-    this.waveformType = WaveformType.long,
-    this.enableSeekGesture = true,
-  }) : super(key: key);
+  /// The continuous seek gesture aren't affected by this flag.
+  final bool seekOnTapUp;
+
+  /// Provides a callback when pointer has started contacting the screen.
+  /// This handler will still provide callback when [seekOnTapUp] is set to `true`.
+  final GestureTapDownCallback? onTapDown;
 
   @override
   State<AudioFileWaveforms> createState() => _AudioFileWaveformsState();
@@ -108,10 +138,21 @@ class _AudioFileWaveformsState extends State<AudioFileWaveforms>
   late Duration? animationDuration;
   late Curve? animationCurve;
   late Clip? clipBehavior;
-  late PlayerWaveStyle? playerWaveStyle;
   late StreamSubscription<int> onCurrentDurationSubscription;
   late StreamSubscription<void> onCompletionSubscription;
   StreamSubscription<List<double>>? onCurrentExtractedWaveformData;
+
+  double get spacing => widget.playerWaveStyle.spacing;
+
+  double get totalWaveWidth =>
+      widget.playerWaveStyle.spacing * _waveformData.length;
+
+  PlayerWaveStyle get playerWaveStyle => widget.playerWaveStyle;
+
+  PlayerController get playerController => widget.playerController;
+
+  WaveformExtractionController get waveformExtraction =>
+      playerController.waveformExtraction;
 
   @override
   void initState() {
@@ -127,30 +168,30 @@ class _AudioFileWaveformsState extends State<AudioFileWaveforms>
     );
 
     _growingWaveController
-      ..forward()
-      ..addListener(_updateGrowAnimationProgress);
-    onCurrentDurationSubscription =
-        widget.playerController.onCurrentDurationChanged.listen((event) {
-      _seekProgress.value = event;
-      _updatePlayerPercent(widget.size);
-    });
+      ..addListener(_updateGrowAnimationProgress)
+      ..forward();
 
-    onCompletionSubscription =
-        widget.playerController.onCompletion.listen((event) {
-      _seekProgress.value = widget.playerController.maxDuration;
-      _updatePlayerPercent(widget.size);
+    onCurrentDurationSubscription = playerController.onCurrentDurationChanged
+        .listen((event) {
+          _seekProgress.value = event;
+          _updatePlayerPercent();
+        });
+
+    onCompletionSubscription = playerController.onCompletion.listen((event) {
+      _seekProgress.value = playerController.maxDuration;
+      _updatePlayerPercent();
     });
     if (widget.waveformData.isNotEmpty) {
       _addWaveformData(widget.waveformData);
     } else {
-      if (widget.playerController.waveformData.isNotEmpty) {
-        _addWaveformData(widget.playerController.waveformData);
+      if (waveformExtraction.waveformData.isNotEmpty) {
+        _addWaveformData(waveformExtraction.waveformData);
       }
       if (!widget.continuousWaveform) {
-        widget.playerController.addListener(_addWaveformDataFromController);
+        playerController.addListener(_addWaveformDataFromController);
       } else {
-        onCurrentExtractedWaveformData = widget
-            .playerController.onCurrentExtractedWaveformData
+        onCurrentExtractedWaveformData = waveformExtraction
+            .onCurrentExtractedWaveformData
             .listen(_addWaveformData);
       }
     }
@@ -161,7 +202,7 @@ class _AudioFileWaveformsState extends State<AudioFileWaveforms>
     onCurrentDurationSubscription.cancel();
     onCurrentExtractedWaveformData?.cancel();
     onCompletionSubscription.cancel();
-    widget.playerController.removeListener(_addWaveformDataFromController);
+    playerController.removeListener(_addWaveformDataFromController);
     _growingWaveController.dispose();
     super.dispose();
   }
@@ -189,43 +230,33 @@ class _AudioFileWaveformsState extends State<AudioFileWaveforms>
       decoration: widget.decoration,
       clipBehavior: widget.clipBehavior,
       child: GestureDetector(
-        onHorizontalDragUpdate:
-            widget.enableSeekGesture ? _handleDragGestures : null,
-        onTapUp: widget.enableSeekGesture ? _handleScrubberSeekStart : null,
-        onHorizontalDragStart:
-            widget.enableSeekGesture ? _handleHorizontalDragStart : null,
-        onHorizontalDragEnd:
-            widget.enableSeekGesture ? (_) => _handleOnDragEnd() : null,
+        onHorizontalDragUpdate: widget.enableSeekGesture
+            ? _handleDragGestures
+            : null,
+        onTapUp: widget.enableSeekGesture ? _handleOnTapUp : null,
+        onHorizontalDragStart: widget.enableSeekGesture
+            ? _handleHorizontalDragStart
+            : null,
+        onHorizontalDragEnd: widget.enableSeekGesture ? _handleOnDragEnd : null,
+        onTapDown: widget.enableSeekGesture ? _handleOnTapDown : null,
         child: ClipPath(
           // TODO: Update extraClipperHeight when duration labels are added
           clipper: WaveClipper(extraClipperHeight: 0),
           child: RepaintBoundary(
             child: ValueListenableBuilder<int>(
-              builder: (_, __, ___) {
+              builder: (_, _, _) {
                 return CustomPaint(
                   isComplex: true,
                   painter: PlayerWavePainter(
+                    playerWaveStyle: playerWaveStyle,
                     waveformData: _waveformData,
-                    spacing: widget.playerWaveStyle.spacing,
-                    waveColor: widget.playerWaveStyle.fixedWaveColor,
-                    fixedWaveGradient: widget.playerWaveStyle.fixedWaveGradient,
-                    scaleFactor: widget.playerWaveStyle.scaleFactor,
-                    waveCap: widget.playerWaveStyle.waveCap,
-                    showBottom: widget.playerWaveStyle.showBottom,
-                    showTop: widget.playerWaveStyle.showTop,
-                    waveThickness: widget.playerWaveStyle.waveThickness,
                     animValue: _growAnimationProgress,
                     totalBackDistance: _totalBackDistance,
                     dragOffset: _dragOffset,
                     audioProgress: _audioProgress,
-                    liveWaveColor: widget.playerWaveStyle.liveWaveColor,
-                    liveWaveGradient: widget.playerWaveStyle.liveWaveGradient,
                     callPushback: !_isScrolled,
                     pushBack: _pushBackWave,
                     scrollScale: scrollScale,
-                    seekLineColor: widget.playerWaveStyle.seekLineColor,
-                    seekLineThickness: widget.playerWaveStyle.seekLineThickness,
-                    showSeekLine: widget.playerWaveStyle.showSeekLine,
                     waveformType: widget.waveformType,
                     cachedAudioProgress: _cachedAudioProgress,
                   ),
@@ -241,7 +272,7 @@ class _AudioFileWaveformsState extends State<AudioFileWaveforms>
   }
 
   void _addWaveformDataFromController() =>
-      _addWaveformData(widget.playerController.waveformData);
+      _addWaveformData(waveformExtraction.waveformData);
 
   void _updateGrowAnimationProgress() {
     if (mounted) {
@@ -251,16 +282,17 @@ class _AudioFileWaveformsState extends State<AudioFileWaveforms>
     }
   }
 
-  void _handleOnDragEnd() {
+  void _handleOnDragEnd(DragEndDetails dragEndDetails) {
     _isScrolled = false;
     scrollScale = 1.0;
     if (mounted) setState(() {});
 
     if (widget.waveformType.isLong) {
-      widget.playerController.seekTo(
-        (widget.playerController.maxDuration * _proportion).toInt(),
+      playerController.seekTo(
+        (playerController.maxDuration * _proportion).toInt(),
       );
     }
+    widget.onDragEnd?.call(dragEndDetails);
   }
 
   void _addWaveformData(List<double> data) {
@@ -279,22 +311,38 @@ class _AudioFileWaveformsState extends State<AudioFileWaveforms>
         _handleScrollUpdate(details);
         break;
     }
+
+    widget.dragUpdateDetails?.call(details);
   }
 
   /// This method handles continues seek gesture
   void _handleScrubberSeekUpdate(DragUpdateDetails details) {
-    _proportion = details.localPosition.dx / widget.size.width;
-    var seekPosition = widget.playerController.maxDuration * _proportion;
+    final localPosition = details.localPosition.dx;
 
-    widget.playerController.seekTo(seekPosition.toInt());
+    _proportion = localPosition <= 0 ? 0 : localPosition / widget.size.width;
+    var seekPosition = playerController.maxDuration * _proportion;
+
+    playerController.seekTo(seekPosition.toInt());
   }
 
   /// This method handles tap seek gesture
-  void _handleScrubberSeekStart(TapUpDetails details) {
+  void _handleOnTapUp(TapUpDetails details) {
+    widget.onTapUp?.call(details);
+    if (!widget.seekOnTapUp) return;
     _proportion = details.localPosition.dx / widget.size.width;
-    var seekPosition = widget.playerController.maxDuration * _proportion;
+    var seekPosition = playerController.maxDuration * _proportion;
 
-    widget.playerController.seekTo(seekPosition.toInt());
+    playerController.seekTo(seekPosition.toInt());
+  }
+
+  /// This method handles tap seek gesture
+  void _handleOnTapDown(TapDownDetails details) {
+    widget.onTapDown?.call(details);
+    if (widget.seekOnTapUp) return;
+    _proportion = details.localPosition.dx / widget.size.width;
+    var seekPosition = playerController.maxDuration * _proportion;
+
+    playerController.seekTo(seekPosition.toInt());
   }
 
   ///This method handles horizontal scrolling of the wave
@@ -302,55 +350,48 @@ class _AudioFileWaveformsState extends State<AudioFileWaveforms>
     // Direction of the scroll. Negative value indicates scroll left to right
     // and positive value indicates scroll right to left
     _scrollDirection = details.localPosition.dx - _initialDragPosition;
-    widget.playerController.setRefresh(false);
+    playerController.setRefresh(false);
     _isScrolled = true;
 
-    scrollScale = widget.playerWaveStyle.scrollScale;
+    scrollScale = playerWaveStyle.scrollScale;
+
+    final spacing = playerWaveStyle.spacing;
+
+    // Update the drag offset based on scroll direction and thresholds.
+    final currentPosition = -_totalBackDistance.dx + _dragOffset.dx;
+    final updatedPosition = currentPosition + details.delta.dx;
 
     // left to right
-    if (-_totalBackDistance.dx +
-                _dragOffset.dx +
-                details.delta.dx +
-                (widget.playerWaveStyle.spacing) <
-            widget.playerWaveStyle.spacing / 2 &&
-        _scrollDirection > 0) {
+    if (updatedPosition + (spacing) < spacing / 2 && _scrollDirection > 0) {
       _dragOffset += details.delta;
     }
-
     // right to left
-    else if (-_totalBackDistance.dx +
-                _dragOffset.dx +
-                (widget.playerWaveStyle.spacing * _waveformData.length) +
-                details.delta.dx >
-            -widget.playerWaveStyle.spacing / 2 &&
+    else if (currentPosition + totalWaveWidth + details.delta.dx >
+            (-spacing / 2) &&
         _scrollDirection < 0) {
       _dragOffset += details.delta;
     }
 
     // Indicates location of first wave
-    var start = -_totalBackDistance.dx +
-        _dragOffset.dx -
-        (widget.playerWaveStyle.spacing / 2);
+    var start = currentPosition - (spacing / 2);
 
-    if (_scrollDirection < 0) {
-      _proportion = (start.abs() + details.delta.dx) /
-          (_waveformData.length * widget.playerWaveStyle.spacing);
-    } else {
-      _proportion = (details.delta.dx - start) /
-          (_waveformData.length * widget.playerWaveStyle.spacing);
-    }
+    _proportion = _scrollDirection < 0
+        ? (start.abs() + details.delta.dx) / totalWaveWidth
+        : (details.delta.dx - start - spacing) / totalWaveWidth;
     if (mounted) setState(() {});
   }
 
   ///This will help-out to determine direction of the scroll
-  void _handleHorizontalDragStart(DragStartDetails details) =>
-      _initialDragPosition = details.localPosition.dx;
+  void _handleHorizontalDragStart(DragStartDetails details) {
+    _initialDragPosition = details.localPosition.dx;
+    widget.onDragStart?.call(details);
+  }
 
   /// This initialises variable in [initState] so that everytime current duration
   /// gets updated it doesn't re assign them to same values.
   void _initialiseVariables() {
-    if (widget.playerController.waveformData.isEmpty) {
-      widget.playerController.waveformData.addAll(widget.waveformData);
+    if (waveformExtraction.waveformData.isEmpty) {
+      waveformExtraction.waveformData.addAll(widget.waveformData);
     }
     showSeekLine = false;
     margin = widget.margin;
@@ -360,13 +401,12 @@ class _AudioFileWaveformsState extends State<AudioFileWaveforms>
     animationDuration = widget.animationDuration;
     animationCurve = widget.animationCurve;
     clipBehavior = widget.clipBehavior;
-    playerWaveStyle = widget.playerWaveStyle;
   }
 
   /// calculates seek progress
-  void _updatePlayerPercent(Size size) {
-    if (widget.playerController.maxDuration == 0) return;
-    _audioProgress = _seekProgress.value / widget.playerController.maxDuration;
+  void _updatePlayerPercent() {
+    if (playerController.maxDuration == 0) return;
+    _audioProgress = _seekProgress.value / playerController.maxDuration;
   }
 
   ///This will handle pushing back the wave when it reaches to middle/end of the
@@ -376,14 +416,13 @@ class _AudioFileWaveformsState extends State<AudioFileWaveforms>
   void _pushBackWave() {
     if (!_isScrolled && widget.waveformType.isLong) {
       _totalBackDistance = Offset(
-          (widget.playerWaveStyle.spacing *
-                  _audioProgress *
-                  _waveformData.length) +
-              widget.playerWaveStyle.spacing +
-              _dragOffset.dx,
-          0.0);
+        (playerWaveStyle.spacing * _audioProgress * _waveformData.length) +
+            playerWaveStyle.spacing +
+            _dragOffset.dx,
+        0.0,
+      );
     }
-    if (widget.playerController.shouldClearLabels) {
+    if (playerController.shouldClearLabels) {
       _initialDragPosition = 0.0;
       _totalBackDistance = Offset.zero;
       _dragOffset = Offset.zero;
